@@ -18,9 +18,9 @@ Development was staged so each part was verified before the next:
 | 2 | Send IMU data to the laptop over UART via HC-05 | Done |
 | 3 | Receive commands over Bluetooth and check the motors respond | Done |
 | 4 | PID balancing attempt | Did not balance |
-| 5 | LQR controller with gains from the MATLAB model | Balances hands-off, best runs 20-40 s; runs vary, tuning continues |
+| 5 | LQR controller with gains from the MATLAB model | Balances hands-off, best unassisted runs about 40 s; tuning continues |
 
-See [software](software/) for the firmware, test logs and a note on how Claude was used.
+See [software](software/) for the firmware, test logs and a note on how Claude was used. The full write-up, including the predictions that turned out wrong, is in the [development report](docs/development_report.pdf).
 
 ## MATLAB simulation
 After PID failed despite continued tuning, I hypothesised the 500 rpm motors didn't have enough torque. I simulated the robot in MATLAB and the results showed there is theoretically enough torque. Later system identification on the real robot agreed: the motors behave close to the model.
@@ -30,7 +30,27 @@ To reduce development time I then chose LQR, with the model tested and simulated
 ## What was really wrong
 The LQR ported from the simulation failed within 1-2 s on hardware. I added logging (a RAM log dumped over Bluetooth after each run) and, with Claude's help analysing the logs, found that the angle and rate reached the controller about 20-30 ms later than the wheel encoder. The simulation had missed this because it delayed all signals together. A model of the firmware's exact signal path showed that this uneven lag makes the loop unstable. Raising the IMU sample rate to 1 kHz and widening the gyro filter took the robot from falling in 1-2 s to balancing for 20-40 s.
 
-My earlier hypothesis that motor deadband was the root cause turned out to be only a secondary effect: the log shows the wheels don't move until the command reaches about 0.5-1 V, and I'm testing compensation for that.
+My earlier hypothesis that motor deadband was the root cause turned out to be only a secondary effect. From a standing start the wheels don't move until the command reaches about 0.5-1 V, but in free running they almost never sit still while commanded (1-2% of ticks). Adding deadband compensation (the `b` command, 100 and 150 counts) gave no improvement and was slightly worse in free running, so it is left at 0.
+
+## Chatter and the gyro-gain sweep
+Once it balanced, the robot chattered in a limit cycle with the motor command pinned at full scale for 30-45% of ticks. The 10 Hz live print made it look like 8-10 Hz; the RAM dumps showed it is really about 15-18 Hz. The gyro (rate) term was the driver: at that frequency the 2-3 ticks of loop delay add roughly 180° of phase, so the term meant to damp the motion pushes it instead, and saturation holds the oscillation steady.
+
+I added a live command (`y`) that scales only the gyro term, and swept it:
+
+| y | PWM saturated (live prints) | Surge | Time balanced |
+|---|---|---|---|
+| 1.0 | 21-30% | 1-2 m | 3-7 s |
+| 0.85 | 23-31% | similar | 8-12 s (wall) |
+| 0.7 | 10-19% (3 runs) | 1-2 m | 36 s and 20 s (both disabled by hand) |
+| 0.55 | 5% (1 run) | about 0.5-0.9 m | 41 s (ended at a wall) |
+
+Lowering the gyro gain cuts saturation and the position swings. This fits the delay explanation: the LQR rate gain came from a model without delay, and with the real delay a gain of roughly 55-70% of the designed value is what a delay-aware design would pick. The sample sizes are small (y = 0.55 is a single run), and the lower limit has not been found yet. The firmware with the `y` and `b` commands is `software/known_good_firmware/good_ver2.c`; the logs are in `software/tests_LQR`.
 
 ## Current Result
-The longest run is 40 s (ended when I tripped it), with the code in `software/known_good_firmware`. A demo clip is in [demo video](demo/first_success_clip.gif). Pitch is controlled, but position holding is not working yet: the robot surges forward and backward over 1-2 m, chatters at about 8 Hz with the motor command saturated about half the time, and falls when the wheels reach their no-load speed. This is what I'm working on now.
+The best unassisted runs are 41 s at y = 0.55 (ended by contact with a wall) and 36 s at y = 0.7 (disabled by hand mid-balance). The longest run overall was 55 s, but it was bouncing along a wall. A demo clip is in [demo video](demo/first_success_clip.gif). Most runs end at a wall because the robot drifts 1-2 m early on, so the durations are lower bounds; a clear space of 4 m or more is needed for a fair test.
+
+## Next steps
+- Repeat y = 0.55 and 0.45 from a rest start in a larger space, then fix the best value in the code
+- Re-run the MATLAB LQR design with the measured sensor delay and compare the rate gain it picks with the hardware result
+- Reduce the slow forward/back surge, once the chatter is under control
+- Add a watchdog and a stale-IMU-data guard

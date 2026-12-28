@@ -1,3 +1,16 @@
+/*----------------------------------------------------------------------
+good_ver2.c - LQR balancing firmware, version 2 (STM32F103, 100 Hz tick)
+IMU: CONFIG = 1, SMPLRT_DIV = 0 (1 kHz output), as in good_ver1.c
+
+New in ver2 (both default to off, so start-up behaviour matches ver1):
+  y<value>  scale the gyro (rate) term of the LQR, range 0.3-1.5
+            best so far: y = 0.55 (41 s) and y = 0.7 (36 s)
+  b<value>  motor deadband compensation in PWM counts, range 0-300
+            tested 100 and 150: no improvement, leave at 0
+
+Settings used for the best runs: t5, g 1.0, v 1.0
+----------------------------------------------------------------------*/
+
 #include "stm32f1xx_hal.h"
 #include <stdio.h>
 #include <stdlib.h>
